@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Currency Converter & Historical Rates</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark}
+body{font-family:'Inter',system-ui,sans-serif;background:radial-gradient(900px 500px at 50% -10%,#1d3324,transparent),#0f1114;color:#e8eaed;margin:0}
+input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+input[type=number]{-moz-appearance:textfield}
+select option{background:#202226;color:#e8eaed}
+input[type=range]{accent-color:#4ec45a}
+section>div{background:#1a1d21;border:1px solid #2c3036;border-radius:1.25rem;padding:1rem;box-shadow:0 18px 40px rgba(0,0,0,.35)}
+select,input{outline-color:#4ec45a}
+.chip{padding:.3rem .65rem;border-radius:999px;font-size:.75rem;color:#9aa0a6;background:#24272c}
+.chip.on{background:#4ec45a;color:#0f1114;font-weight:600}
+</style>
+</head>
+<body class="min-h-[100dvh] flex flex-col justify-center p-3 sm:p-6">
+<main class="w-full max-w-5xl mx-auto">
+  <header class="flex items-center justify-between mb-3 px-1">
+    <h1 class="text-xl font-bold text-white">Pulse<span class="text-[#4ec45a]">FX</span></h1>
+    <span id="status" class="text-xs text-[#4ec45a] bg-[#4ec45a]/10 border border-[#4ec45a]/25 px-2.5 py-1 rounded-full">Loading…</span>
+  </header>
+  <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+    <div class="lg:col-span-5">
+      <p id="subtitle" class="text-sm text-[#9aa0a6]"></p>
+      <p id="headline" class="text-4xl font-bold text-white break-all mb-3">--</p>
+      <div class="space-y-2">
+        <div class="flex gap-2 rounded-xl border border-[#45484f] px-3 py-2.5">
+          <input id="from-amount" type="number" value="1000" min="0" step="any" inputmode="decimal" aria-label="Source amount" class="w-full min-w-0 bg-transparent text-lg focus:outline-none">
+          <select id="from" aria-label="From currency" class="bg-transparent max-w-[150px] text-sm"></select>
+        </div>
+        <button id="swap" type="button" class="block mx-auto w-10 h-10 text-lg hover:bg-[#4ec45a] hover:text-black transition rounded-full bg-[#2a2d33] border border-[#45484f]" aria-label="Swap currencies">⇅</button>
+        <div class="flex gap-2 rounded-xl border border-[#45484f] px-3 py-2.5">
+          <input id="to-amount" type="number" min="0" step="any" inputmode="decimal" aria-label="Converted amount" class="w-full min-w-0 bg-transparent text-lg focus:outline-none">
+          <select id="to" aria-label="To currency" class="bg-transparent max-w-[150px] text-sm"></select>
+        </div>
+      </div>
+      <p id="unit" class="mt-3 text-xs"></p>
+    </div>
+    <div class="lg:col-span-7">
+      <div class="flex flex-wrap justify-between items-center gap-2 mb-3">
+        <p id="range" class="text-sm text-[#9aa0a6]"></p>
+        <label class="text-xs text-[#9aa0a6]">Search date
+          <input id="date" type="date" min="2000-01-01" class="ml-1 bg-[#24272c] border border-[#3e4149] rounded-lg px-2 py-1 text-sm text-white">
+        </label>
+      </div>
+      <div id="chips" class="flex flex-wrap gap-1.5 mb-3"></div>
+      <p id="point" class="text-center text-sm font-semibold mb-1">--</p>
+      <canvas id="chart" class="w-full h-[280px] block cursor-crosshair" style="touch-action:none"></canvas>
+      <input id="slider" type="range" min="0" max="0" value="0" aria-label="Scrub date" class="w-full">
+      <p class="text-xs text-[#9aa0a6] mt-2">H: <b id="high">--</b> &nbsp; L: <b id="low">--</b> &nbsp; Avg: <b id="avg">--</b></p>
+      <p class="text-[11px] text-[#9aa0a6] mt-1">Source: Frankfurter daily reference rates (not live trading prices).</p>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  'use strict';
+  const API = 'https://api.frankfurter.dev/v1';
+  const NAMES = {USD:'US Dollar',INR:'Indian Rupee',EUR:'Euro',GBP:'British Pound',JPY:'Japanese Yen',AUD:'Australian Dollar',CAD:'Canadian Dollar',CHF:'Swiss Franc',CNY:'Chinese Yuan',SGD:'Singapore Dollar',AED:'UAE Dirham',NZD:'New Zealand Dollar',HKD:'Hong Kong Dollar',KRW:'South Korean Won',MXN:'Mexican Peso',BRL:'Brazilian Real',ZAR:'South African Rand',SEK:'Swedish Krona',NOK:'Norwegian Krone',THB:'Thai Baht',MYR:'Malaysian Ringgit',PHP:'Philippine Peso',IDR:'Indonesian Rupiah',TRY:'Turkish Lira'};
+  const PAD = 72; // room for the price labels
+  const AED_PER_USD = 3.6725; // official peg; Frankfurter v1 has no AED
+  const $ = id => document.getElementById(id);
+  let series = [], index = 0, request = 0;
+  let timeframe = '30', searched = '';
+  const FRAMES = [['7','1W'],['30','1M'],['90','3M'],['180','6M'],['365','1Y'],['1825','5Y'],['3650','10Y'],['7300','20Y'],['max','Max']];
+  const shift = (date, days) => { const d = new Date(date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + days); return iso(d); };
+  for (const [value, label] of FRAMES) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.textContent = label; b.dataset.v = value;
+    b.addEventListener('click', () => { timeframe = value; searched = ''; $('date').value = ''; load(); });
+    $('chips').appendChild(b);
+  }
+
+  for (const id of ['from', 'to'])
+    for (const [code, name] of Object.entries(NAMES)) $(id).add(new Option(code + ' - ' + name, code));
+  $('from').value = 'USD';
+  $('to').value = 'INR';
+
+  const fmt = (n, d = 2) => n.toLocaleString('en-US', {maximumFractionDigits: d});
+  const rateFmt = n => fmt(n, n < 0.01 ? 8 : 4);
+  const iso = d => d.toISOString().slice(0, 10);
+
+  async function load() {
+    const mine = ++request;
+    const from = $('from').value, to = $('to').value;
+    for (const b of $('chips').children) b.classList.toggle('on', !searched && b.dataset.v === timeframe);
+    series = [];
+    render();
+    $('status').textContent = 'Loading…';
+    const today = iso(new Date());
+    // A searched date gets its own window, so the data around it is daily
+    let start = searched ? shift(searched, -30) : timeframe === 'max' ? '2000-01-01' : shift(today, -Number(timeframe));
+    let end = searched ? shift(searched, 30) : '';
+    if (end > today) end = '';
+    try {
+      const symbols = [...new Set([from, to])].filter(c => c !== 'USD' && c !== 'AED');
+      let rows;
+      if (symbols.length) {
+        const res = await fetch(`${API}/${start}..${end}?base=USD&symbols=${symbols.join(',')}`);
+        if (!res.ok) throw new Error(res.status);
+        rows = Object.entries((await res.json()).rates);
+      } else {
+        rows = [[start, {}], ...(searched ? [[searched, {}]] : []), [end || today, {}]]; // USD/AED only: pegged
+      }
+      if (mine !== request) return;
+      const perUsd = (r, c) => c === 'USD' ? 1 : c === 'AED' ? AED_PER_USD : r[c];
+      series = rows.map(([date, r]) => ({date, rate: perUsd(r, to) / perUsd(r, from)}))
+        .filter(p => Number.isFinite(p.rate))
+        .sort((a, b) => a.date.localeCompare(b.date));
+      if (!series.length) throw new Error('no data');
+      index = series.length - 1;
+      // weekends and holidays have no rate: use the previous published day
+      if (searched) index = Math.max(0, series.findLastIndex(p => p.date <= searched));
+      $('slider').max = series.length - 1;
+      $('status').textContent = searched
+        ? (series[index].date === searched ? 'Showing ' + searched : 'No rate on ' + searched + ', showing ' + series[index].date)
+        : 'Latest: ' + series[index].date;
+    } catch (e) {
+      if (mine !== request) return;
+      series = [];
+      $('status').textContent = 'Rates unavailable - check connection';
+    }
+    render();
+  }
+
+  function render(source = 'from') {
+    const from = $('from').value, to = $('to').value, p = series[index];
+    if (!p) {
+      for (const id of ['headline', 'point', 'high', 'low', 'avg']) $(id).textContent = '--';
+      for (const id of ['subtitle', 'unit', 'range']) $(id).textContent = '';
+      $(source === 'from' ? 'to-amount' : 'from-amount').value = '';
+      draw();
+      return;
+    }
+    const input = $(source === 'from' ? 'from-amount' : 'to-amount');
+    const output = $(source === 'from' ? 'to-amount' : 'from-amount');
+    const value = parseFloat(input.value);
+    output.value = Number.isFinite(value) ? +(source === 'from' ? value * p.rate : value / p.rate).toFixed(4) : '';
+    const amount = parseFloat($('from-amount').value) || 0;
+    $('subtitle').textContent = `${fmt(amount)} ${NAMES[from]} equals`;
+    $('headline').textContent = `${fmt(amount * p.rate)} ${to}`;
+    $('unit').textContent = `1 ${from} = ${rateFmt(p.rate)} ${to}  •  1 ${to} = ${rateFmt(1 / p.rate)} ${from}`;
+    const change = (p.rate / series[0].rate - 1) * 100;
+    $('point').textContent = `${rateFmt(p.rate)} ${to} (${change >= 0 ? '+' : ''}${change.toFixed(2)}%) • ${p.date}`;
+    $('range').textContent = `${series[0].date} to ${series[series.length - 1].date}`;
+    const rates = series.map(s => s.rate);
+    $('high').textContent = rateFmt(Math.max(...rates));
+    $('low').textContent = rateFmt(Math.min(...rates));
+    $('avg').textContent = rateFmt(rates.reduce((a, b) => a + b, 0) / rates.length);
+    $('slider').value = index;
+    draw();
+  }
+
+  function draw() {
+    const c = $('chart'), w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
+    c.width = w * dpr;
+    c.height = h * dpr;
+    const g = c.getContext('2d');
+    g.scale(dpr, dpr);
+    if (series.length < 2) return;
+    const rates = series.map(s => s.rate);
+    let min = Math.min(...rates), max = Math.max(...rates);
+    const pad = (max - min) * 0.1 || max * 0.01;
+    min -= pad; max += pad;
+    const x = i => 8 + i / (series.length - 1) * (w - PAD);
+    const y = r => 10 + (max - r) / (max - min) * (h - 34);
+    g.font = '10px Inter, sans-serif';
+    g.lineWidth = 1;
+    for (let i = 0; i < 4; i++) {
+      const v = min + (max - min) * i / 3;
+      g.fillStyle = '#2c3036';
+      g.fillRect(8, y(v), w - PAD, 1);
+      g.fillStyle = '#9aa0a6';
+      g.fillText(rateFmt(v), w - PAD + 14, y(v) + 3);
+    }
+    for (const [i, align] of [[0, 'left'], [Math.floor((series.length - 1) / 2), 'center'], [series.length - 1, 'right']]) {
+      g.textAlign = align;
+      g.fillText(series[i].date, x(i), h - 6);
+    }
+    g.textAlign = 'left';
+    const color = rates[rates.length - 1] >= rates[0] ? '#4ec45a' : '#f28b82';
+    g.beginPath();
+    rates.forEach((r, i) => i ? g.lineTo(x(i), y(r)) : g.moveTo(x(i), y(r)));
+    g.strokeStyle = color;
+    g.lineWidth = 2.5;
+    g.lineJoin = 'round';
+    g.stroke();
+    g.lineTo(x(series.length - 1), h - 24);
+    g.lineTo(x(0), h - 24);
+    g.closePath();
+    const fill = g.createLinearGradient(0, 0, 0, h);
+    fill.addColorStop(0, color + '55');
+    fill.addColorStop(1, color + '00');
+    g.fillStyle = fill;
+    g.fill();
+    g.fillStyle = '#9aa0a6';
+    g.fillRect(x(index), 10, 1, h - 34);
+    g.beginPath();
+    g.arc(x(index), y(rates[index]), 5, 0, Math.PI * 2);
+    g.fillStyle = color;
+    g.fill();
+  }
+
+  function scrub(e) {
+    if (!series.length) return;
+    const box = $('chart').getBoundingClientRect();
+    const t = (e.clientX - box.left - 8) / (box.width - PAD);
+    index = Math.round(Math.min(1, Math.max(0, t)) * (series.length - 1));
+    render();
+  }
+
+  $('chart').addEventListener('pointerdown', scrub);
+  $('chart').addEventListener('pointermove', scrub);
+  $('slider').addEventListener('input', e => { index = Number(e.target.value); render(); });
+  $('from-amount').addEventListener('input', () => render('from'));
+  $('to-amount').addEventListener('input', () => render('to'));
+  for (const id of ['from', 'to']) $(id).addEventListener('change', load);
+  $('date').max = iso(new Date());
+  $('date').addEventListener('change', e => {
+    const v = e.target.value;
+    if (v && (v < '2000-01-01' || v > iso(new Date()))) return;
+    searched = v;
+    load();
+  });
+  $('swap').addEventListener('click', () => {
+    [$('from').value, $('to').value] = [$('to').value, $('from').value];
+    load();
+  });
+  window.addEventListener('resize', draw);
+  load();
+})();
+</script>
+</body>
+</html>
